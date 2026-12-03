@@ -13,6 +13,18 @@ Each entry says what changed and what it means for you, under `Added`,
 
 ## [Unreleased]
 
+### Fixed
+
+- Rule indexing no longer stops startup on Claude models. The request for a
+  rule's signals said they are "used to train a local relevance boundary",
+  and asked for a rationale with the examples. Claude Haiku 5.5, Sonnet 5.5 and
+  Opus 5.5 decline that pair as an attempt to duplicate model outputs
+  (`stop_reason` `refusal`, category `reasoning_extraction`), so indexing
+  failed. It now says how the signals are used: each incoming message is
+  compared with them. Measured refusals went from 100/100 to 0/100 on Haiku,
+  6/15 to 0/20 on Sonnet and 3/15 to 0/20 on Opus, with the same number,
+  variety and relevance of signals.
+
 ## [4.0.9] - 2026-11-24
 
 ### Added

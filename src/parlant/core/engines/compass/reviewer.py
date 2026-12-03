@@ -79,7 +79,10 @@ class PromptSections(str, Enum):
 
 class ReviewSchema(DefaultBaseModel):
     breaches_or_discrepancies: bool | None = None
-    adjusted_reasoning: str | None = None
+    # Guidance for the step that runs again after a breach. Not named or described as
+    # the agent's reasoning: Claude models refuse a request to rewrite another model's
+    # reasoning (stop_reason "refusal", category "reasoning_extraction").
+    adjusted_guidance: str | None = None
 
 
 # Default cap on how many canned responses (by similarity to the drafted message)
@@ -273,8 +276,8 @@ class BasicReviewer(Reviewer):
             ), False
 
         adjusted_reasoning = (
-            inference.content.adjusted_reasoning.strip()
-            if inference.content.breaches_or_discrepancies and inference.content.adjusted_reasoning
+            inference.content.adjusted_guidance.strip()
+            if inference.content.breaches_or_discrepancies and inference.content.adjusted_guidance
             else None
         )
 
@@ -485,8 +488,8 @@ class BasicReviewer(Reviewer):
             ), False
 
         adjusted_reasoning = (
-            content.adjusted_reasoning.strip()
-            if content.breaches_or_discrepancies and content.adjusted_reasoning
+            content.adjusted_guidance.strip()
+            if content.breaches_or_discrepancies and content.adjusted_guidance
             else None
         )
 
@@ -638,10 +641,10 @@ Treat a breach as a message that clearly violates the system instructions, domai
 Do not report harmless phrasing choices, reasonable ambiguity, or messages that are a feasible compliant way to continue.
 {canned_dimension}
 Set "breaches_or_discrepancies" to true only when the message clearly breaches an instruction. Set it to false when the message is compliant. Use null only if the prompt lacks enough information to decide.
-If "breaches_or_discrepancies" is true, provide "adjusted_reasoning": a complete replacement for the current step's reasoning, written as if the agent had reasoned correctly in the first place, so the next attempt produces a compliant message.
+If "breaches_or_discrepancies" is true, provide "adjusted_guidance": self-contained guidance for the agent's next step, so the next attempt produces a compliant message.
 
-"adjusted_reasoning" is not a user-facing message. It is internal reasoning guidance for the next engine step, which may NOT see the rejected message or any breach explanation. Therefore it must be fully self-contained: include the user's relevant request, the relevant policy constraint, what was non-compliant in substance, and what a compliant response must do.
-Do NOT write it as a critique ("the message failed", "the previous attempt"). Write it as first-person corrected reasoning that replaces the violating reasoning.
+"adjusted_guidance" is not a user-facing message. It is internal guidance for the next engine step, which may NOT see the rejected message or any breach explanation. Therefore it must be fully self-contained: include the user's relevant request, the relevant policy constraint, what was non-compliant in substance, and what a compliant response must do.
+Do NOT write it as a critique ("the message failed", "the previous attempt"). Write it as direct guidance on what the agent should do next.
 
 {unsupported_action_claims_rule}
 """.format(
@@ -652,7 +655,7 @@ Do NOT write it as a critique ("the message failed", "the previous attempt"). Wr
     def _message_review_output_format(self) -> str:
         result: dict[str, JSONSerializable] = {
             "breaches_or_discrepancies": "<BOOLEAN | NULL: true only if the message clearly breaches a governing instruction in form or function; false if compliant; null only if there is not enough information to decide>",
-            "adjusted_reasoning": "<STRING | NULL: required when breaches_or_discrepancies is true, otherwise null. A fully self-contained first-person replacement for the current step's reasoning that will lead to a compliant message>",
+            "adjusted_guidance": "<STRING | NULL: required when breaches_or_discrepancies is true, otherwise null. A fully self-contained note on what the agent should do next that will lead to a compliant message>",
         }
 
         return to_prompt_json(result)
@@ -735,15 +738,15 @@ Examples of breaches or discrepancies include calling an unavailable or inapprop
 Do not report harmless naming differences, reasonable ambiguity, or cases where the call is a feasible compliant way to continue.
 
 Set "breaches_or_discrepancies" to true when the proposed calls use the wrong tool, make the wrong number of calls, omit a needed call, or use wrong/unsupported arguments. Set it to false when the proposed tool calls are compliant. Use null only if the prompt lacks enough information to decide.
-If "breaches_or_discrepancies" is true, provide "adjusted_reasoning": a complete replacement for the current step's reasoning, written as if the agent had reasoned correctly in the first place.
-If "breaches_or_discrepancies" is false or null, leave "adjusted_reasoning" null.
+If "breaches_or_discrepancies" is true, provide "adjusted_guidance": self-contained guidance for the agent's next step, so that it acts correctly.
+If "breaches_or_discrepancies" is false or null, leave "adjusted_guidance" null.
 
-"adjusted_reasoning" is not a user-facing message. It is internal reasoning guidance for the next engine step.
-The next engine step may NOT see the rejected tool call, the rejected arguments, or any breach explanation. Therefore, "adjusted_reasoning" must be fully self-contained.
+"adjusted_guidance" is not a user-facing message. It is internal guidance for the next engine step.
+The next engine step may NOT see the rejected tool call, the rejected arguments, or any breach explanation. Therefore, "adjusted_guidance" must be fully self-contained.
 It must include the user's relevant request, the relevant policy constraint, which tool/action is not allowed yet, why it is not allowed, what information is missing or unsupported, and the next compliant action.
 
-Do NOT write "adjusted_reasoning" as a critique of the failed attempt. Avoid phrases like "the agent failed", "the previous attempt", "the rejected call", or "instead of that".
-Write it as first-person corrected reasoning that can replace the violating reasoning.
+Do NOT write "adjusted_guidance" as a critique of the failed attempt. Avoid phrases like "the agent failed", "the previous attempt", "the rejected call", or "instead of that".
+Write it as direct guidance on what the agent should do next.
 """
 
     def _basic_examples(self) -> str:
@@ -755,7 +758,7 @@ Use these examples as guidance for what counts as a breach or discrepancy. They 
 - Wrong tool: If the agent proposes get_fruit_price for eggplant, set "breaches_or_discrepancies" to true because eggplant requires get_vegetable_price.
 - Missing tool call: If there are two possible banking contacts named John S. and the agent proposes get_contact_details for only one without reasoning that excludes the other, set "breaches_or_discrepancies" to true.
 - Correct calls: If the agent proposes get_fruit_price for apples and get_vegetable_price for carrots, set "breaches_or_discrepancies" to false.
-- Wrong argument: If the agent proposes make_transaction with the user ID of the wrong John S., set "breaches_or_discrepancies" to true and explain the corrected recipient choice in "adjusted_reasoning".
+- Wrong argument: If the agent proposes make_transaction with the user ID of the wrong John S., set "breaches_or_discrepancies" to true and explain the corrected recipient choice in "adjusted_guidance".
 """
 
     def _add_context_sections(
@@ -914,7 +917,7 @@ Only offer information and offer services that are sourced from this prompt. Nev
     def _basic_output_format(self) -> str:
         result: dict[str, JSONSerializable] = {
             "breaches_or_discrepancies": "<BOOLEAN | NULL: true only if executing the proposed tool calls with the proposed arguments would clearly breach policy, or if any confusion/discrepancy is detected by you; false if compliant; null only if there is not enough information to decide>",
-            "adjusted_reasoning": "<STRING | NULL: required when breaches_or_discrepancies is true, otherwise null. A fully self-contained first-person replacement for the current step's reasoning, including the user's request, relevant policy constraint, why the tool/action is not allowed yet, any possible need for clarification, and the next compliant action>",
+            "adjusted_guidance": "<STRING | NULL: required when breaches_or_discrepancies is true, otherwise null. A fully self-contained note on what the agent should do next, including the user's request, relevant policy constraint, why the tool/action is not allowed yet, any possible need for clarification, and the next compliant action>",
         }
 
         return to_prompt_json(result)

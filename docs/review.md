@@ -279,12 +279,12 @@ diverge from the instructions?
   do before responding. The TODO is stored in the turn state and rendered
   into the next step's instructions, which keeps a multi-step task on track
   without rejecting anything.
-- **Breach verdict** — the reviewer returns `adjusted_reasoning`: a complete
-  replacement for the step's reasoning, written as if the agent had reasoned
-  correctly from the start. The proposed calls are discarded without
-  running, the faulty reasoning is replaced by the adjusted version, and the
+- **Breach verdict** — the reviewer returns self-contained guidance on what
+  the agent should do next (`adjusted_guidance` in `ReviewSchema`; hooks and
+  results carry it as `adjusted_reasoning`). The proposed calls are discarded
+  without running, the step's reasoning is replaced by that guidance, and the
   step restarts. The next attempt never sees the rejected calls — only the
-  corrected reasoning.
+  guidance.
 
 ### Message review
 
@@ -296,11 +296,10 @@ so review also checks that the draft follows your approved phrasing. The
 built-in unsupported-action-claims rule is always part of the prompt.
 
 A passing message is delivered normally. On a breach, the reviewer's
-`adjusted_reasoning` replaces the step's reasoning, the step regenerates,
-and the rejected draft is never delivered. The regenerating step may not see
-the rejected message at all, so the adjusted reasoning must stand on its
-own: the user's request, the constraint that applies, and what a compliant
-response must do.
+guidance replaces the step's reasoning, the step regenerates, and the
+rejected draft is never delivered. The regenerating step may not see the
+rejected message at all, so the guidance must stand on its own: the user's
+request, the constraint that applies, and what a compliant response must do.
 
 ### The retry budget
 
@@ -349,7 +348,7 @@ async with p.Server(configure_container=configure_container) as server:
 ### Where the verdict comes from
 
 Both paths use the same compact schema (`ReviewSchema`:
-`breaches_or_discrepancies` plus optional `adjusted_reasoning`) over the
+`breaches_or_discrepancies` plus optional `adjusted_guidance`) over the
 `review.tools` / `review.message` model routes. The reviewer's reasoning
 depth follows the turn's effort, and rises when HIGH-weight rules matched
 the turn; an explicit `reasoning` setting on the route's `ModelConfig`

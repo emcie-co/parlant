@@ -13,6 +13,21 @@ Each entry says what changed and what it means for you, under `Added`,
 
 ## [Unreleased]
 
+### Fixed
+
+- Tool-call review and message review now run on Claude models. Both asked
+  the reviewer to write "a complete replacement for the current step's
+  reasoning" as "first-person corrected reasoning" into
+  `adjusted_reasoning`. Claude Haiku 5.5, Sonnet 5.5 and Opus 5.5 decline
+  that as an attempt to extract or rewrite a model's reasoning (`stop_reason`
+  `refusal`, category `reasoning_extraction`) on every review, so no review
+  could run. The reviewer now writes self-contained guidance on what the
+  agent should do next, in `ReviewSchema.adjusted_guidance`. Measured
+  refusals went from 100% to 0 on all three models (Haiku 0/100, Sonnet and
+  Opus 0/16 each), with the same verdicts. Hooks and review results still
+  call the field `adjusted_reasoning`; a custom review prompt that names
+  `adjusted_reasoning` in its output format should use `adjusted_guidance`.
+
 ## [4.0.9] - 2026-11-24
 
 ### Added

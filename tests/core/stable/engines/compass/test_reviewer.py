@@ -178,6 +178,30 @@ def test_that_the_basic_reviewer_prompt_uses_boolean_discrepancy_examples() -> N
     assert "get_fruit_price for apples and get_vegetable_price for carrots" in prompt
 
 
+def test_that_both_reviews_ask_for_guidance_instead_of_a_rewrite_of_the_agents_reasoning() -> None:
+    # Claude models refuse a request to write "a complete replacement for the current step's
+    # reasoning" as "first-person corrected reasoning" into an "adjusted_reasoning" field
+    # (stop_reason "refusal", category "reasoning_extraction"), so no review could run.
+    reviewer = _reviewer()
+    tool_prompt = reviewer._build_basic_prompt(
+        _context(), reasoning="I should look up the price.", tool_calls=_tool_calls()
+    ).build()
+    message_prompt = reviewer._build_message_review_prompt(
+        _context(),
+        "Eggplant is 3 dollars today.",
+        task_description=reviewer._message_review_task_description(),
+        output_format=reviewer._message_review_output_format(),
+        additional_guidance=None,
+    ).build()
+
+    for prompt in (tool_prompt, message_prompt):
+        assert '"adjusted_guidance"' in prompt
+        assert "adjusted_reasoning" not in prompt
+        assert "replacement for the current step's reasoning" not in prompt
+        assert "corrected reasoning" not in prompt
+        assert "Write it as direct guidance on what the agent should do next." in prompt
+
+
 @pytest.mark.asyncio
 async def test_that_the_basic_reviewer_reviews_with_the_basic_schema_at_high_effort() -> None:
     generator = _compliant_basic_generator()
@@ -238,7 +262,7 @@ async def test_that_the_basic_reviewer_adjusts_a_breaching_message() -> None:
     generator = _ScriptedReviewGenerator(
         ReviewSchema(
             breaches_or_discrepancies=True,
-            adjusted_reasoning="Decline politely per policy.",
+            adjusted_guidance="Decline politely per policy.",
         )
     )
     reviewer = _reviewer(generator)
@@ -576,7 +600,7 @@ async def test_that_a_rejecting_tool_review_emits_a_rejected_lifecycle() -> None
     generator = _ScriptedReviewGenerator(
         ReviewSchema(
             breaches_or_discrepancies=True,
-            adjusted_reasoning="Ask for confirmation before calling the tool.",
+            adjusted_guidance="Ask for confirmation before calling the tool.",
         )
     )
     reviewer = _reviewer(generator, tracer=tracer)

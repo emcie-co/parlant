@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import re
 from contextlib import contextmanager
 from typing import Any, Iterator
 
@@ -21,6 +22,7 @@ from parlant.core.services.indexing.common import IndexingError
 from parlant.core.services.indexing.rule_signal_proposer import (
     RuleSignalProposer,
     RuleSignalPropositionSchema,
+    shot_collection,
 )
 
 
@@ -148,3 +150,26 @@ def test_that_rule_signal_proposer_formats_partial_rules() -> None:
         )
         == "# Title Only"
     )
+
+
+async def test_that_the_signal_prompt_says_how_signals_are_used_without_calling_them_training_data() -> (
+    None
+):
+    # Claude models refuse a request that asks for example messages with a rationale "to
+    # train" something (stop_reason "refusal", category "reasoning_extraction"), which
+    # stops indexing. The prompt says what the engine does with the signals instead.
+    proposer = object.__new__(RuleSignalProposer)
+
+    prompt = (
+        await proposer._build_prompt(
+            content="Offer a call.",
+            condition=None,
+            title="Calls",
+            agent=None,
+            glossary_terms=[],
+            shots=await shot_collection.list(),
+        )
+    ).build()
+
+    assert not re.search(r"\btrain", prompt, re.IGNORECASE)
+    assert "each incoming user message is compared with them" in prompt

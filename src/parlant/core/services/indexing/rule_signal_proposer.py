@@ -173,7 +173,7 @@ Each rule carries its authored text: a description of the behavior it prescribes
     The Compass engine uses rule signals for semantic recall.
     A signal is a short example user message that should activate the rule.
     An anti-signal is a short example user message that is still plausible for this agent's domain, but should NOT activate this particular rule.
-    Signals and anti-signals are embedded separately and used to train a local relevance boundary for the rule.
+    Signals and anti-signals are embedded separately, and each incoming user message is compared with them to decide whether the rule is relevant to it.
 """,
         )
 

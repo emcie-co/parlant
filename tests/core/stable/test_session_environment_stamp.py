@@ -66,12 +66,26 @@ def test_that_the_environment_is_resolved_from_the_parlant_env_variable(
     monkeypatch.setenv("PARLANT_ENV", "test")
     assert resolve_environment() is Environment.TEST
 
-    # Anything else — including an unset variable — is development, which is
-    # the only mode safe to assume by default.
-    monkeypatch.setenv("PARLANT_ENV", "something-else")
-    assert resolve_environment() is Environment.DEVELOPMENT
-
     monkeypatch.delenv("PARLANT_ENV", raising=False)
     assert resolve_environment() is Environment.DEVELOPMENT
 
     assert os.environ.get("PARLANT_ENV") is None
+
+
+def test_that_an_unrecognized_environment_is_rejected(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A typo must not silently select the allow-all development policy.
+    monkeypatch.setenv("PARLANT_ENV", "prod")
+    with pytest.raises(ValueError, match="Invalid PARLANT_ENV='prod'"):
+        resolve_environment()
+
+    monkeypatch.setenv("PARLANT_ENV", "staging")
+    with pytest.raises(ValueError, match="expected one of: development, test, production"):
+        resolve_environment()
+
+
+def test_that_explicit_environment_values_are_normalized() -> None:
+    assert resolve_environment(" PRODUCTION ") is Environment.PRODUCTION
+    assert resolve_environment("Development") is Environment.DEVELOPMENT
+    assert resolve_environment("") is Environment.DEVELOPMENT

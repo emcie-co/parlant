@@ -33,14 +33,22 @@ class Environment(Enum):
 
 
 def resolve_environment(value: str | None = None) -> Environment:
-    """The configured environment, defaulting to development.
+    """The configured environment, defaulting to development when unset.
 
-    Anything unrecognized is development: the modes that relax protections
-    must be chosen deliberately, never fallen into by a typo.
+    An explicitly configured but unrecognized value is rejected: development
+    mode relaxes protections (allow-all authorization), so it must be chosen
+    deliberately, never fallen into by a typo such as ``prod``.
     """
     raw = (value if value is not None else os.environ.get(ENVIRONMENT_ENV_VAR, "")).strip().lower()
+
+    if not raw:
+        return Environment.DEVELOPMENT
 
     try:
         return Environment(raw)
     except ValueError:
-        return Environment.DEVELOPMENT
+        valid = ", ".join(environment.value for environment in Environment)
+        raise ValueError(
+            f"Invalid {ENVIRONMENT_ENV_VAR}={raw!r}; expected one of: {valid}. "
+            "Refusing to fall back to development mode, which relaxes protections."
+        ) from None

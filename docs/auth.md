@@ -223,6 +223,10 @@ export PARLANT_AUTH_AUTO_PROVISION_CUSTOMERS=false
 Without `PARLANT_ENV=production` (development mode), everything is allowed —
 no credentials needed. Never expose a development-mode server publicly.
 
+Set `PARLANT_ENV` to `development`, `test`, or `production` only. Any other
+value is rejected at startup instead of silently starting in the allow-all
+development mode (for example, `prod` is not an alias for `production`).
+
 ---
 
 ## Step-by-step: customer auth with your existing customer DB

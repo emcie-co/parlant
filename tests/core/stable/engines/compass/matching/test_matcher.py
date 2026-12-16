@@ -1767,6 +1767,45 @@ async def test_that_static_inclusion_is_empty_when_no_rules_are_flagged(
     assert harness.context.state.statically_included_rules == []
 
 
+async def test_that_a_bare_low_weight_rule_is_statically_included(
+    container: Container,
+) -> None:
+    low = replace(make_rule("LOW_STYLE"), weight=Weight.LOW)
+    harness = await matching_harness(
+        container,
+        [low],
+        rank_relevant=set(),
+        effort=Effort.MEDIUM,
+    )
+
+    await harness.matcher._load_static_inclusion(harness.context)
+
+    assert harness.context.state.statically_included_rules == [low]
+    assert harness.context.state.instruction_set_rules == [low]
+
+
+async def test_that_an_attached_low_weight_rule_is_not_statically_included(
+    container: Container,
+) -> None:
+    low = replace(make_rule("LOW_REVIEW"), weight=Weight.LOW, message_review=True)
+    harness = await matching_harness(
+        container,
+        [low],
+        rank_relevant={"LOW_REVIEW"},
+        effort=Effort.MEDIUM,
+    )
+    await harness.matcher._load_strategy_choice_signals(harness.context, [low])
+
+    await harness.matcher._load_static_inclusion(harness.context)
+
+    assert low not in harness.context.state.statically_included_rules
+    assert harness.matcher._select_evaluator(harness.context, low) is not None
+
+    await harness.match()
+
+    assert low in {match.rule for match in harness.context.state.ordinary_rule_matches}
+
+
 async def test_that_the_cross_referential_escalation_beats_the_small_inventory_fast_path(
     container: Container,
 ) -> None:

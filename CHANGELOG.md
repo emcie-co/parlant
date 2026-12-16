@@ -13,6 +13,14 @@ Each entry says what changed and what it means for you, under `Added`,
 
 ## [Unreleased]
 
+### Fixed
+
+- LOW-weight policies are no longer dropped from prompts. Bare policies are
+  always included in the agent's system instructions, and policies with
+  match-dependent attachments go through matching so their tools, reviews,
+  evaluators and handlers can fire. Previously the matcher skipped LOW-weight
+  rules without adding the bare ones to the static instruction set.
+
 ## [4.0.9] - 2026-11-24
 
 ### Added

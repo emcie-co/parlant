@@ -864,37 +864,41 @@ class Matcher:
         return strategy
 
     async def _load_static_inclusion(self, context: EngineContext) -> None:
-        """Compute the statically-included set: bare cross-referential rules.
+        """Compute the statically-included set: bare cross-referential and LOW-weight rules.
 
-        A cross-referential rule with no attachments (see matching/common.py
-        for both terms) is not matched at all — it is rendered in the
-        always-applied instructions every turn, like LOW-weight rules, and the
-        responder judges it with the surrounding rules present in the same
-        prompt. This sidesteps embedding recall entirely, which is
-        structurally unreliable for complement-type conditions ("anything we
-        don't support"), and costs nothing per turn.
+        A cross-referential or LOW-weight rule with no attachments (see matching/common.py
+        for both terms) is not matched at all — it is rendered in the always-applied
+        instructions every turn and the responder judges it with the surrounding rules
+        present in the same prompt. This sidesteps embedding recall entirely, which is
+        structurally unreliable for complement-type conditions ("anything we don't
+        support"), and costs nothing per turn.
 
         Computed in ``preload`` — before prompt warm-up — so the always-
         rendered set is identical between the warmed prefix and the live
         turn. Sourced from the full inventory, NOT the discovered set,
         because these rules deliberately bypass discovery."""
-        flagged = [
+        candidates = [
             rule
             for rule in context.state.usable_rules
-            if rule.metadata.get("references_other_policies")
+            if rule.weight == Weight.LOW
+            or rule.metadata.get("references_other_policies")
             or metadata_utils.internal_value(rule.metadata, ("references_other_policies",), False)
         ]
 
-        if not flagged:
+        if not candidates:
             context.state.statically_included_rules = []
             return
 
         # Attachment signals (tools/dependencies) come from the stores; load
-        # them for the flagged rules before classifying.
-        await self._load_strategy_choice_signals(context, flagged)
+        # them for the candidate rules before classifying.
+        await self._load_strategy_choice_signals(context, candidates)
 
         context.state.statically_included_rules = sorted(
-            (rule for rule in flagged if not self._check_if_has_match_attachments(context, rule)),
+            (
+                rule
+                for rule in candidates
+                if not self._check_if_has_match_attachments(context, rule)
+            ),
             key=lambda rule: str(rule.id),
         )
 
@@ -1207,19 +1211,13 @@ class Matcher:
 
         rules = [rule for rule in rules if rule.id not in context.state.early_evaluated_rule_ids]
 
-        # Low-weight rules are always included in the system instructions,
-        # unless they carry an effort override that can affect the current turn
-        # or their verdict gates a dependent rule.
+        # Bare LOW-weight and cross-referential rules are statically included in
+        # the always-rendered instructions. LOW-weight rules with match-dependent
+        # attachments must still be matched so those attachments can fire.
         rules = [
             g
             for g in rules
-            if (
-                g.weight != Weight.LOW
-                or self._check_if_raises_effort(context, g)
-                or self._check_if_has_dependents(context, g)
-                or self._check_if_has_priority_relationships(context, g)
-                or self._check_if_excludes_others(context, g)
-            )
+            if (g.weight != Weight.LOW or self._check_if_has_match_attachments(context, g))
             # Bare cross-referential rules are statically included in the
             # always-rendered instructions instead of being matched at all
             # (see matching/common.py: "Attachment").

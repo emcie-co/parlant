@@ -13,6 +13,15 @@ Each entry says what changed and what it means for you, under `Added`,
 
 ## [Unreleased]
 
+### Fixed
+
+- Tool results larger than 64KB no longer fail when
+  `PARLANT_TOOL_RESULT_MAX_PAYLOAD_KB` allows them. Smaller results from a tool
+  server on another host no longer fail when the network splits them. The limit
+  now applies to each whole result or event, not to each network read.
+- When a tool call fails because its response can't be read or its server can't
+  be reached, the `ToolExecutionError` or `ToolResultError` now says why.
+
 ## [4.0.9] - 2026-11-24
 
 ### Added

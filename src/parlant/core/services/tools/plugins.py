@@ -1195,15 +1195,7 @@ class PluginClient(ToolService):
                     session_id=SessionId(context.session_id),
                 )
 
-                async for chunk in response.aiter_text():
-                    if len(chunk) > (TOOL_RESULT_MAX_PAYLOAD_KB * 1024):
-                        raise ToolResultError(
-                            tool_name=name,
-                            message=f"url='{self.url}', arguments='{arguments}', Response exceeds {TOOL_RESULT_MAX_PAYLOAD_KB}KB limit",
-                        )
-
-                    chunk_dict = json.loads(chunk)
-
+                async for chunk_dict in self._read_chunks(response, name, arguments):
                     if "data" and "metadata" in chunk_dict.get("result", {}):
                         return _ToolResultShim.model_validate(chunk_dict).result
                     elif "status" in chunk_dict:
@@ -1237,7 +1229,10 @@ class PluginClient(ToolService):
         except ToolError as exc:
             raise exc
         except Exception as exc:
-            raise ToolExecutionError(tool_name=name) from exc
+            raise ToolExecutionError(
+                tool_name=name,
+                message=f"url='{self.url}', arguments='{arguments}', {type(exc).__name__}: {exc}",
+            ) from exc
         finally:
             # Clean up context registry entry
             if engine_context_id is not None:
@@ -1248,6 +1243,49 @@ class PluginClient(ToolService):
             tool_name=name,
             message=f"url='{self.url}', Unexpected response (no result chunk)",
         )
+
+    async def _read_chunks(
+        self,
+        response: httpx.Response,
+        tool_name: str,
+        arguments: Mapping[str, JSONSerializable],
+    ) -> AsyncIterator[dict[str, Any]]:
+        """Yield each JSON chunk the server sent.
+
+        The network doesn't keep chunk boundaries: one read may hold part of a
+        chunk, or several chunks. So text is buffered until a chunk is complete."""
+        decoder = json.JSONDecoder()
+        buffer = ""
+        decode_error: json.JSONDecodeError | None = None
+
+        async for text in response.aiter_text():
+            buffer += text
+
+            while buffer := buffer.lstrip():
+                try:
+                    chunk, chunk_length = decoder.raw_decode(buffer)
+                    decode_error = None
+                except json.JSONDecodeError as exc:
+                    chunk_length = len(buffer)
+                    decode_error = exc
+
+                if chunk_length > (TOOL_RESULT_MAX_PAYLOAD_KB * 1024):
+                    raise ToolResultError(
+                        tool_name=tool_name,
+                        message=f"url='{self.url}', arguments='{arguments}', Response exceeds {TOOL_RESULT_MAX_PAYLOAD_KB}KB limit",
+                    )
+
+                if decode_error:
+                    break  # Incomplete so far; wait for more text
+
+                buffer = buffer[chunk_length:]
+                yield chunk
+
+        if decode_error:
+            raise ToolResultError(
+                tool_name=tool_name,
+                message=f"url='{self.url}', arguments='{arguments}', Response ended but is not complete, valid JSON: {decode_error}",
+            ) from decode_error
 
     def _get_url(self, path: str) -> str:
         return urljoin(f"{self.url}", path)

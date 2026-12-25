@@ -17,7 +17,11 @@ from datetime import datetime
 from decimal import Decimal
 import enum
 import json
-from typing import Annotated, Any, Mapping, Optional, cast
+from typing import Annotated, Any, AsyncIterator, Mapping, Optional, cast
+from fastapi import FastAPI
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import PlainTextResponse
+import httpx
 from parlant.core.container import Container
 from pydantic import BaseModel
 from pytest import fixture, raises
@@ -34,6 +38,7 @@ from parlant.core.tools import (
     pick_narration,
 )
 from parlant.core.nlp.embedding import EmbeddingResult, NullEmbedder
+from parlant.core.services.tools import plugins
 from parlant.core.services.tools.plugins import PluginServer, tool
 from parlant.core.agents import Agent, AgentId, AgentStore
 from parlant.core.tracer import LocalTracer
@@ -90,6 +95,47 @@ def create_client(
         logger=logger,
         tracer=tracer,
     )
+
+
+@tool
+def _contextless_tool() -> ToolResult:
+    return ToolResult({})
+
+
+class RepackagedStream(httpx.AsyncByteStream):
+    def __init__(self, body: bytes, piece_size: int) -> None:
+        self._body = body
+        self._piece_size = piece_size
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        for start in range(0, len(self._body), self._piece_size):
+            yield self._body[start : start + self._piece_size]
+
+
+class RepackagingTransport(httpx.AsyncHTTPTransport):
+    """Delivers the server's real response in pieces of a chosen size, as a network might.
+
+    A large `piece_size` delivers the whole body in one read. `drop_last` cuts that
+    many bytes off the end of a tool call's response."""
+
+    def __init__(self, piece_size: int, drop_last: int = 0) -> None:
+        super().__init__()
+        self._piece_size = piece_size
+        self._drop_last = drop_last
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        response = await super().handle_async_request(request)
+        body = await response.aread()
+        await response.aclose()
+
+        if self._drop_last and request.url.path.endswith("/calls"):
+            body = body[: -self._drop_last]
+
+        return httpx.Response(
+            status_code=response.status_code,
+            headers={"content-type": response.headers["content-type"]},
+            stream=RepackagedStream(body, self._piece_size),
+        )
 
 
 async def test_that_optional_tool_parameters_are_marked_as_optional() -> None:
@@ -833,6 +879,160 @@ async def test_that_a_plugin_tool_that_returns_a_huge_payload_raises_an_error(
                 await client.call_tool(huge_payload_tool.tool.name, tool_context, arguments={})
 
             assert "Response exceeds 16KB limit" in str(exc.value)
+
+
+async def test_that_a_plugin_tool_result_larger_than_a_single_network_read_arrives_whole(
+    tool_context: ToolContext,
+    container: Container,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(plugins, "TOOL_RESULT_MAX_PAYLOAD_KB", 1024)
+
+    report = {f"key_{i}": "value" for i in range(10000)}
+
+    @tool
+    def large_report_tool(context: ToolContext) -> ToolResult:
+        return ToolResult(report)
+
+    async with run_service_server([large_report_tool]) as server:
+        async with create_client(server, container[EventBufferFactory]) as client:
+            result = await client.call_tool(large_report_tool.tool.name, tool_context, arguments={})
+
+            assert result.data == report
+
+
+@pytest.mark.parametrize("piece_size", [1, 7, 1024 * 1024])
+async def test_that_plugin_tool_events_and_result_arrive_whole_however_the_response_is_split(
+    tool_context: ToolContext,
+    container: Container,
+    piece_size: int,
+) -> None:
+    @tool
+    async def my_tool(context: ToolContext) -> ToolResult:
+        await context.emit_status("typing", {"tool": "my_tool"})
+        await context.emit_message('Braces } { and "quotes"')
+        await context.emit_custom({"Custom": "Event"})
+        return ToolResult({"greeting": "שלום 👋"})
+
+    buffers = SessionBuffers(container[AgentStore])
+
+    async with run_service_server([my_tool]) as server:
+        async with create_client(server, event_emitter_factory=buffers) as client:
+            client._http_client = httpx.AsyncClient(transport=RepackagingTransport(piece_size))
+
+            async with client._http_client:
+                result = await client.call_tool(my_tool.tool.name, tool_context, arguments={})
+
+            events = buffers.for_session[SessionId(tool_context.session_id)].events
+
+            assert [e.kind for e in events] == [
+                EventKind.STATUS,
+                EventKind.MESSAGE,
+                EventKind.CUSTOM,
+            ]
+            assert cast(Mapping[str, Any], events[1].data)["message"] == 'Braces } { and "quotes"'
+            assert result.data == {"greeting": "שלום 👋"}
+
+
+async def test_that_the_payload_limit_applies_to_a_whole_result_that_arrives_in_small_pieces(
+    tool_context: ToolContext,
+    container: Container,
+) -> None:
+    @tool
+    def huge_payload_tool(context: ToolContext) -> ToolResult:
+        return ToolResult("x" * 20 * 1024)
+
+    async with run_service_server([huge_payload_tool]) as server:
+        async with create_client(server, container[EventBufferFactory]) as client:
+            client._http_client = httpx.AsyncClient(transport=RepackagingTransport(4096))
+
+            async with client._http_client:
+                with raises(ToolResultError) as exc:
+                    await client.call_tool(huge_payload_tool.tool.name, tool_context, arguments={})
+
+            assert "Response exceeds 16KB limit" in str(exc.value)
+
+
+async def test_that_the_payload_limit_does_not_add_up_separate_chunks_that_arrive_together(
+    tool_context: ToolContext,
+    container: Container,
+) -> None:
+    @tool
+    async def my_tool(context: ToolContext) -> ToolResult:
+        await context.emit_message("x" * 10 * 1024)
+        return ToolResult("y" * 10 * 1024)
+
+    buffers = SessionBuffers(container[AgentStore])
+
+    async with run_service_server([my_tool]) as server:
+        async with create_client(server, event_emitter_factory=buffers) as client:
+            client._http_client = httpx.AsyncClient(transport=RepackagingTransport(1024 * 1024))
+
+            async with client._http_client:
+                result = await client.call_tool(my_tool.tool.name, tool_context, arguments={})
+
+            assert result.data == "y" * 10 * 1024
+
+
+async def test_that_a_plugin_tool_response_that_is_cut_off_raises_an_error_that_says_why(
+    tool_context: ToolContext,
+    container: Container,
+) -> None:
+    @tool
+    def my_tool(context: ToolContext) -> ToolResult:
+        return ToolResult("Bananas are tasty")
+
+    async with run_service_server([my_tool]) as server:
+        async with create_client(server, container[EventBufferFactory]) as client:
+            client._http_client = httpx.AsyncClient(transport=RepackagingTransport(4096, 5))
+
+            async with client._http_client:
+                with raises(ToolResultError) as exc:
+                    await client.call_tool(my_tool.tool.name, tool_context, arguments={})
+
+            assert "not complete, valid JSON" in str(exc.value)
+
+
+async def test_that_a_plugin_server_may_separate_its_chunks_with_newlines(
+    tool_context: ToolContext,
+    container: Container,
+) -> None:
+    app = FastAPI()
+
+    @app.get("/tools/my_tool")
+    async def read_tool() -> dict[str, Any]:
+        return {"tool": jsonable_encoder(_contextless_tool.tool)}
+
+    @app.post("/tools/my_tool/calls")
+    async def call_tool() -> PlainTextResponse:
+        result = json.dumps({"result": jsonable_encoder(ToolResult("Done"))})
+        return PlainTextResponse(f'{{"message": "Working on it"}}\n{result}\n')
+
+    server = PluginServer(tools=[])
+    buffers = SessionBuffers(container[AgentStore])
+
+    async with create_client(server, event_emitter_factory=buffers) as client:
+        client._http_client = httpx.AsyncClient(transport=httpx.ASGITransport(app))
+
+        async with client._http_client:
+            result = await client.call_tool("my_tool", tool_context, arguments={})
+
+    assert len(buffers.for_session[SessionId(tool_context.session_id)].events) == 1
+    assert result.data == "Done"
+
+
+async def test_that_calling_a_tool_on_an_unreachable_server_raises_an_error_that_says_why(
+    tool_context: ToolContext,
+    container: Container,
+) -> None:
+    async with run_service_server([]) as server:
+        pass
+
+    async with create_client(server, container[EventBufferFactory]) as client:
+        with raises(ToolExecutionError) as exc:
+            await client.call_tool("my_tool", tool_context, arguments={})
+
+        assert "ConnectError" in str(exc.value)
 
 
 @pytest.mark.parametrize(

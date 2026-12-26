@@ -209,6 +209,34 @@ class _ToolParameterInfo(NamedTuple):
     is_optional: bool
 
 
+def _get_signature(func: Callable[..., Any]) -> inspect.Signature:
+    """Like `inspect.signature()`, but with string annotations evaluated.
+
+    Under `from __future__ import annotations` every annotation is a string, while
+    tools and their hooks are inspected by comparing annotations with actual types.
+
+    An annotation that names something that doesn't exist at runtime (e.g., it's only
+    imported under TYPE_CHECKING) stays a string, without affecting the others."""
+    func_globals = getattr(inspect.unwrap(func), "__globals__", {})
+
+    def evaluate(annotation: Any) -> Any:
+        if not isinstance(annotation, str):
+            return annotation
+        try:
+            return eval(annotation, func_globals)
+        except Exception:
+            return annotation
+
+    signature = inspect.signature(func)
+
+    return signature.replace(
+        parameters=[
+            p.replace(annotation=evaluate(p.annotation)) for p in signature.parameters.values()
+        ],
+        return_annotation=evaluate(signature.return_annotation),
+    )
+
+
 def _resolve_param_info(param: inspect.Parameter) -> _ToolParameterInfo:
     try:
         parameter_type: type
@@ -328,12 +356,9 @@ async def _recompute_and_marshal_tool(
 
         if options.choice_provider:
             args = {}
-            for param_name in inspect.signature(options.choice_provider).parameters:
+            for param_name, param in _get_signature(options.choice_provider).parameters.items():
                 # Tool context is identified by its type, all other parameters are taken by name from the plugin data
-                if (
-                    inspect.signature(options.choice_provider).parameters[param_name].annotation
-                    is ToolContext
-                ):
+                if param.annotation is ToolContext:
                     args[param_name] = context
                 elif param_name in plugin_data:
                     args[param_name] = plugin_data[param_name]
@@ -359,7 +384,7 @@ async def _recompute_and_marshal_tool(
     resolved_narration: str | Sequence[str] | None
     if callable(narration):
         narration_args: dict[str, Any] = {}
-        for param_name, param in inspect.signature(narration).parameters.items():
+        for param_name, param in _get_signature(narration).parameters.items():
             # ToolContext is bound by type OR by the conventional name (so a bare
             # ``lambda context: ...`` works); other params come from plugin_data by name.
             if param.annotation is ToolContext or param_name in ("context", "ctx", "c"):
@@ -388,7 +413,7 @@ async def _recompute_and_marshal_tool(
 
 def _takes_tool_context(func: ToolFunction) -> bool:
     """Whether the tool function declares the (optional) leading ToolContext parameter."""
-    parameters = list(inspect.signature(func).parameters.values())
+    parameters = list(_get_signature(func).parameters.values())
     return bool(parameters) and parameters[0].annotation == ToolContext
 
 
@@ -396,9 +421,18 @@ def _tool_decorator_impl(
     **kwargs: Unpack[_ToolDecoratorParams],
 ) -> Callable[[ToolFunction], ToolEntry]:
     def _ensure_valid_tool_signature(func: ToolFunction) -> None:
-        signature = inspect.signature(func)
+        signature = _get_signature(func)
 
         parameters = list(signature.parameters.values())
+
+        for name, annotation in [
+            *((p.name, p.annotation) for p in parameters),
+            ("return", signature.return_annotation),
+        ]:
+            assert not isinstance(annotation, str), (
+                f"{name}: Annotation '{annotation}' can't be resolved. Import or define every type "
+                "in a tool function's signature at module level, and not under TYPE_CHECKING"
+            )
 
         if _takes_tool_context(func):
             assert parameters[0].name in ["context", "ctx", "c"], (
@@ -454,7 +488,7 @@ def _tool_decorator_impl(
             datetime: "datetime",
         }
 
-        parameters = list(inspect.signature(func).parameters.values())
+        parameters = list(_get_signature(func).parameters.values())
         if _takes_tool_context(func):
             parameters = parameters[1:]  # Skip the tool context parameter
 
@@ -512,7 +546,7 @@ def _tool_decorator_impl(
         return param_descriptors
 
     def _find_required_params(func: ToolFunction) -> list[str]:
-        parameters = list(inspect.signature(func).parameters.values())
+        parameters = list(_get_signature(func).parameters.values())
         if _takes_tool_context(func):
             parameters = parameters[1:]  # Skip the tool context parameter
         resolved_params = {p.name: _resolve_param_info(p) for p in parameters}
@@ -972,7 +1006,7 @@ class PluginServer:
             func = self.tools[name].function
 
             try:
-                tool_params = inspect.signature(func).parameters
+                tool_params = _get_signature(func).parameters
                 normalized_args = normalize_tool_arguments(tool_params, request.arguments)
                 adapted_args = await adapt_tool_arguments(tool_params, normalized_args)
 

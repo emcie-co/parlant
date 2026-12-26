@@ -13,6 +13,13 @@ Each entry says what changed and what it means for you, under `Added`,
 
 ## [Unreleased]
 
+### Fixed
+
+- `@p.tool` accepts functions from modules that use
+  `from __future__ import annotations`. It used to fail with "A tool function
+  must return a ToolResult object" although the function did. If a type in the
+  signature can't be resolved at runtime, the error now names it.
+
 ## [4.0.9] - 2026-11-24
 
 ### Added

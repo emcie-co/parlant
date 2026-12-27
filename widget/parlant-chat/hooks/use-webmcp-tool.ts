@@ -41,7 +41,7 @@ type ModelContextTool = {
 };
 
 type ModelContext = {
-  registerTool: (tool: ModelContextTool) => unknown;
+  registerTool: (tool: ModelContextTool, options?: { signal?: AbortSignal }) => unknown;
   unregisterTool?: (name: string) => unknown;
 };
 
@@ -115,6 +115,8 @@ export function useWebMCPTool(options: UseWebMCPToolOptions): void {
     if (!enabled) return;
     const modelContext = modelContextOf();
     if (!modelContext) return;
+    // Aborting this removes the tool: Chrome has no unregisterTool.
+    const registration = new AbortController();
     let registered: string | null = null;
     for (let attempt = 1; attempt <= 5 && registered === null; attempt++) {
       const name = attempt === 1 ? WEBMCP_TOOL_NAME : `${WEBMCP_TOOL_NAME}_${attempt}`;
@@ -134,7 +136,7 @@ export function useWebMCPTool(options: UseWebMCPToolOptions): void {
             required: ["question"],
           },
           execute: (input, callOptions) => executeRef.current(input, callOptions),
-        });
+        }, { signal: registration.signal });
         registered = name;
       } catch {
         // The name is taken: another agent on this page registered first.
@@ -143,7 +145,9 @@ export function useWebMCPTool(options: UseWebMCPToolOptions): void {
     if (registered === null) return;
     const name = registered;
     return () => {
+      registration.abort();
       try {
+        // For polyfills that ignore the signal.
         modelContext.unregisterTool?.(name);
       } catch {
         // The page is going away, or the browser already dropped the tool.

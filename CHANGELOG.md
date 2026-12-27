@@ -13,6 +13,14 @@ Each entry says what changed and what it means for you, under `Added`,
 
 ## [Unreleased]
 
+### Fixed
+
+- The chat widget's WebMCP `ask_agent` tool is removed when the widget
+  unmounts or `webmcp` is turned off. Chrome removes a WebMCP tool only by
+  aborting the signal it was registered with, and the widget passed none, so
+  each remount added `ask_agent_2`, `ask_agent_3` and so on, all answering
+  through a widget that was gone.
+
 ## [4.0.9] - 2026-11-24
 
 ### Added

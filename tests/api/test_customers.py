@@ -1077,3 +1077,79 @@ async def test_that_customers_can_be_listed_by_kind(
     assert persona.id in listed
     assert real.id not in listed
     assert CustomerStore.GUEST_ID not in listed
+
+
+async def test_that_deleting_a_customer_clears_its_group_associations(
+    async_client: httpx.AsyncClient,
+    container: Container,
+) -> None:
+    customer_store = container[CustomerStore]
+    group_store = container[GroupStore]
+
+    group = await group_store.create_group(name="VIP")
+    customer_id = CustomerId("reused-customer-id")
+
+    await customer_store.create_customer(
+        name="First Customer",
+        metadata={"tier": "gold"},
+        groups=[group.id],
+        id=customer_id,
+    )
+
+    delete_response = await async_client.delete(f"/customers/{customer_id}")
+    assert delete_response.status_code == status.HTTP_204_NO_CONTENT
+
+    recreated = await customer_store.create_customer(name="New Customer", id=customer_id)
+    assert recreated.groups == []
+    assert recreated.metadata == {}
+
+    read_back = await customer_store.read_customer(customer_id)
+    assert read_back.groups == []
+    assert read_back.metadata == {}
+
+
+async def test_that_upsert_group_on_missing_customer_leaves_no_orphan_association(
+    container: Container,
+) -> None:
+    customer_store = container[CustomerStore]
+    group_store = container[GroupStore]
+
+    group = await group_store.create_group(name="VIP")
+    missing_id = CustomerId("missing-customer-id")
+
+    with raises(ItemNotFoundError):
+        await customer_store.upsert_group(customer_id=missing_id, group_id=group.id)
+
+    created = await customer_store.create_customer(name="New Customer", id=missing_id)
+    assert created.groups == []
+    assert (await customer_store.read_customer(missing_id)).groups == []
+
+
+async def test_that_concurrent_patch_and_delete_leave_no_surviving_group(
+    async_client: httpx.AsyncClient,
+    container: Container,
+) -> None:
+    import asyncio
+
+    customer_store = container[CustomerStore]
+    group_store = container[GroupStore]
+    group = await group_store.create_group(name="VIP")
+
+    for i in range(10):
+        customer_id = CustomerId(f"race-customer-{i}")
+        await customer_store.create_customer(name="Ann", id=customer_id)
+
+        patch_response, delete_response = await asyncio.gather(
+            async_client.patch(
+                f"/customers/{customer_id}",
+                json={"groups": {"add": [group.id]}},
+            ),
+            async_client.delete(f"/customers/{customer_id}"),
+        )
+
+        assert delete_response.status_code == status.HTTP_204_NO_CONTENT
+        assert patch_response.status_code in (status.HTTP_200_OK, status.HTTP_404_NOT_FOUND)
+
+        await customer_store.create_customer(name="New Person", id=customer_id)
+        recreated = await customer_store.read_customer(customer_id)
+        assert recreated.groups == []

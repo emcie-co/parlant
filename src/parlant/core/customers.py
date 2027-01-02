@@ -727,6 +727,15 @@ class CustomerDocumentStore(CustomerStore):
         async with self._lock.writer_lock:
             result = await self._customers_collection.delete_one({"id": {"$eq": customer_id}})
 
+            for doc in await self._tag_association_collection.find(
+                filters={
+                    "customer_id": {"$eq": customer_id},
+                }
+            ):
+                await self._tag_association_collection.delete_one(
+                    filters={"id": {"$eq": doc["id"]}}
+                )
+
         if result.deleted_count == 0:
             raise ItemNotFoundError(item_id=UniqueId(customer_id))
 
@@ -738,9 +747,21 @@ class CustomerDocumentStore(CustomerStore):
         creation_utc: Optional[datetime] = None,
     ) -> bool:
         async with self._lock.writer_lock:
-            customer = await self.read_customer(customer_id)
+            customer_document = await self._customers_collection.find_one(
+                {"id": {"$eq": customer_id}}
+            )
 
-            if group_id in customer.groups:
+            if not customer_document:
+                raise ItemNotFoundError(item_id=UniqueId(customer_id))
+
+            existing = await self._tag_association_collection.find_one(
+                {
+                    "customer_id": {"$eq": customer_id},
+                    "group_id": {"$eq": group_id},
+                }
+            )
+
+            if existing:
                 return False
 
             creation_utc = creation_utc or datetime.now(timezone.utc)
@@ -756,13 +777,6 @@ class CustomerDocumentStore(CustomerStore):
             }
 
             _ = await self._tag_association_collection.insert_one(document=association_document)
-
-            customer_document = await self._customers_collection.find_one(
-                {"id": {"$eq": customer_id}}
-            )
-
-            if not customer_document:
-                raise ItemNotFoundError(item_id=UniqueId(customer_id))
 
             result = await self._customers_collection.update_one(
                 filters={"id": {"$eq": customer_id}},
@@ -780,6 +794,13 @@ class CustomerDocumentStore(CustomerStore):
         group_id: GroupId,
     ) -> None:
         async with self._lock.writer_lock:
+            customer_document = await self._customers_collection.find_one(
+                {"id": {"$eq": customer_id}}
+            )
+
+            if not customer_document:
+                raise ItemNotFoundError(item_id=UniqueId(customer_id))
+
             delete_result = await self._tag_association_collection.delete_one(
                 {
                     "customer_id": {"$eq": customer_id},
@@ -789,13 +810,6 @@ class CustomerDocumentStore(CustomerStore):
 
             if delete_result.deleted_count == 0:
                 raise ItemNotFoundError(item_id=UniqueId(group_id))
-
-            customer_document = await self._customers_collection.find_one(
-                {"id": {"$eq": customer_id}}
-            )
-
-            if not customer_document:
-                raise ItemNotFoundError(item_id=UniqueId(customer_id))
 
             result = await self._customers_collection.update_one(
                 filters={"id": {"$eq": customer_id}},
